@@ -17,7 +17,7 @@ const DATA_URL = process.env.DATA_URL ?? "https://gungeumhaju-recall.pages.dev/d
 const REFRESH_HOURS = Number(process.env.REFRESH_HOURS || 6);
 const SOURCE = "https://www.foodsafetykorea.go.kr/portal/fooddanger/suspension.do?menu_no=2713&menu_grp=MENU_NEW02";
 const MAX_ITEMS = 10;
-const SERVER_INFO = { name: "hoesukok-mcp", version: "1.0.0" };
+const SERVER_INFO = { name: "hoesukok-mcp", version: "1.1.0" };
 const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 // ---------- 회수 목록 ----------
@@ -97,6 +97,7 @@ function clean(r) {
     바코드: r.barcodes && r.barcodes.length ? r.barcodes : undefined,
     식품유형: v(r.type),
     관할기관: v(r.agency),
+    사진: r.photo && r.photo[0] ? "https://coop.foodsafetykorea.go.kr/adminfacillity/commonmngt/selectImageViewer.do?fSeq=" + r.photo[0] : undefined,
   };
 }
 const base = () => ({ 데이터갱신: data.updated, 전체건수: data.count, 출처: "식품의약품안전처 식품안전나라 회수·판매중지 정보", 원문: SOURCE });
@@ -138,6 +139,25 @@ function recent(days) {
   return { ...base(), 방식: "최근 등록", 등록일: dates, 결과수: hits.length, 결과: hits.slice(0, 30).map(clean) };
 }
 
+// 조건으로 목록 찾기: 등급·품목·회수 사유 낱말·기간(최근 며칠)
+function listRecalls(a = {}) {
+  const days = Math.min(3650, Math.max(1, parseInt(a.days, 10) || 365));
+  const d = new Date(Date.now() + 9 * 3600 * 1000 - days * 86400 * 1000); // 한국 시간 기준
+  const from = d.toISOString().slice(0, 10).replace(/-/g, ".");
+  const grade = a.grade ? String(a.grade).replace(/\s/g, "") : "";
+  const type = a.food_type ? String(a.food_type).trim() : "";
+  const kw = a.reason_keyword ? String(a.reason_keyword).trim() : "";
+  const hits = data.recalls
+    .filter((r) => r.date >= from && (!grade || r.grade === grade) && (!type || (r.type || "").includes(type)) && (!kw || (r.reason || "").includes(kw)))
+    .sort((x, y) => (x.date < y.date ? 1 : -1));
+  const 등급별 = {}, 품목별 = {};
+  hits.forEach((r) => { 등급별[r.grade || "등급 표시 없음"] = (등급별[r.grade || "등급 표시 없음"] || 0) + 1; 품목별[r.type || "품목 표시 없음"] = (품목별[r.type || "품목 표시 없음"] || 0) + 1; });
+  const limit = Math.min(20, Math.max(1, parseInt(a.limit, 10) || 10));
+  return { ...base(), 방식: "조건 목록", 조건: { 등급: grade || "전체", 품목: type || "전체", 회수사유_낱말: kw || "없음", 기간: from + " 이후 등록" },
+    결과수: hits.length, 등급별, 품목별, 결과: hits.slice(0, limit).map(clean),
+    안내: hits.length > limit ? `전체 ${hits.length}건 중 최근 ${limit}건만 보여 줍니다.` : undefined };
+}
+
 // ---------- MCP 도구 ----------
 const TOOLS = [
   {
@@ -160,9 +180,26 @@ const TOOLS = [
       properties: { days: { type: "integer", minimum: 1, maximum: 7, description: "최근 등록일 며칠 치 (기본 1)" } },
     },
   },
+  {
+    name: "list_recalls",
+    description:
+      "조건으로 회수·판매중지 식품 목록과 건수를 찾는다. '1등급 회수 제품이 뭐야?', '건강기능식품 회수 몇 건이야?', '식중독균 때문에 회수된 제품', '올해 축산물 회수'처럼 " +
+      "특정 제품이 아니라 등급·품목·회수 사유·기간으로 물을 때 쓴다. 결과에 전체 건수, 등급별·품목별 건수, 최신순 제품 목록(기본 10건)이 들어 있다.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        grade: { type: "string", enum: ["1등급", "2등급", "3등급"], description: "회수 등급 (1등급이 가장 위험)" },
+        food_type: { type: "string", description: "품목: 가공식품, 축산물, 수산물, 농산물, 건강기능식품, 주류, 기구용기포장, 즉석판매제조가공업 제조식품, 기타" },
+        reason_keyword: { type: "string", description: "회수 사유에 들어간 낱말 (예: 살모넬라, 대장균, 이물, 금속, 벤조피렌, 알레르기, 농약, 보존료, 무신고)" },
+        days: { type: "integer", minimum: 1, maximum: 3650, description: "최근 며칠 동안 등록된 것 (기본 365, 전체는 3650)" },
+        limit: { type: "integer", minimum: 1, maximum: 20, description: "보여 줄 제품 수 (기본 10)" },
+      },
+    },
+  },
 ];
 
 function callTool(name, args = {}) {
+  if (name === "list_recalls") return listRecalls(args);
   if (name === "search_recall") return search(args.query);
   if (name === "recent_recalls") return recent(args.days);
   return null;
@@ -183,7 +220,7 @@ function handle(msg) {
         protocolVersion: v,
         capabilities: { tools: { listChanged: false } },
         serverInfo: SERVER_INFO,
-        instructions: "회수·판매중지 식품 확인 도구입니다. 바코드나 제품 이름은 search_recall, 최근 회수 소식은 recent_recalls를 쓰세요.",
+        instructions: "회수·판매중지 식품 확인 도구입니다. 바코드나 제품 이름은 search_recall, 최근 회수 소식은 recent_recalls, 등급·품목·사유·기간 조건 목록은 list_recalls를 쓰세요.",
       });
     }
     case "ping":

@@ -19,3 +19,7 @@ for (const q of ["8809802601802", "들기름 회수됐어?", "쿵쾅초코우유
 }
 const d = await call("recent_recalls", { days: 2 });
 console.log("최근 →", d.등록일, d.결과수);
+for (const a of [{ grade: "1등급" }, { food_type: "건강기능식품" }, { reason_keyword: "살모넬라", days: 3650 }, { grade: "2등급", food_type: "축산물", days: 3650 }]) {
+  const d = await call("list_recalls", a);
+  console.log(JSON.stringify(a), "→", d.결과수, JSON.stringify(d.등급별), d.결과.slice(0, 2).map((x) => x.제품명));
+}
